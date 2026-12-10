@@ -36,6 +36,11 @@ caption { text-align: left; font-weight: 680; padding: .42rem .58rem; }
 .status { color: #495d54; font-weight: 650; }
 .projector .status { color: #f2c893; }
 canvas { display: block; width: 100%; height: auto; background: #f0f5f0; border-radius: .4rem; }
+.state-badge { display: inline-block; padding: .12rem .5rem; border-radius: 999px; font-size: .85rem; font-weight: 650; white-space: nowrap; }
+.state-played { background: #e2efe7; color: #24513c; }
+.state-notStarted { background: #eceff3; color: #4a5568; }
+.state-skipped { background: #f3e8d8; color: #8a5a17; }
+.state-paused { background: #fbe3c4; color: #9a4d12; }
 [hidden] { display: none; }
 code { overflow-wrap: anywhere; }
 @media print {

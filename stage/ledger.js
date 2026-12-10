@@ -1,10 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { alternatives } from '../rehearsal/alternatives.js';
 import { compareEditions } from '../rehearsal/compare.js';
 import { firstDraft } from '../rehearsal/fixtures.js';
 import { addOrReplace, editionAt, inspect, remove, seal } from '../rehearsal/plan.js';
-import { requestKey, requireThat } from '../rehearsal/rules.js';
+import { requestKey, requireThat, wording } from '../rehearsal/rules.js';
 import { archive } from './evidence.js';
+import {
+  HANDOVER_LIMIT, applyAmendments, correctionsSince, diffRows,
+  validateAmendment, windowReport,
+} from './handovers.js';
 import { blankStage, desk, operate, screen } from './live.js';
 
 function stable(object) {
@@ -39,9 +44,52 @@ const operations = {
     state.run = operate(state.run, edition, raw);
     return { revision: state.run.revision, state: state.run.state, published: screen(state.run, edition) };
   },
+  amend(state, raw, clock) {
+    const change = validateAmendment(state.run, raw);
+    requireThat(!state.amendments.some(item => item.revision === change.revision),
+      'amendment', '该原操作版本已有确认更正', 409);
+    const entry = { id: randomUUID(), confirmedAt: clock(), ...change };
+    state.amendments.push(entry);
+    return { id: entry.id, revision: entry.revision, type: entry.type, confirmedAt: entry.confirmedAt };
+  },
+  handover(state, raw, clock) {
+    requireThat(state.run.version, 'stage', '本场演出尚未开场', 404);
+    const from = Number(raw.from);
+    const to = Number(raw.to);
+    requireThat(Number.isSafeInteger(from) && Number.isSafeInteger(to)
+      && from >= 0 && from <= HANDOVER_LIMIT && to >= from && to <= 86400,
+      'window', '请选择有效的交接时段', 422);
+    const edition = current(state);
+    const report = windowReport(state.run, edition, from, to, state.amendments);
+    const id = randomUUID();
+    const createdAt = clock();
+    const entry = {
+      id,
+      createdAt,
+      window: { from, to },
+      handler: wording(raw.handler, '经办人', 40),
+      note: wording(raw.note, '交班说明', 120),
+      edition: edition.version,
+      seal: edition.seal,
+      snapshot: {
+        generatedAt: report.generatedAt,
+        state: report.state,
+        revision: report.revision,
+        summary: report.summary,
+        rows: report.rows,
+        events: report.events,
+      },
+    };
+    state.handovers.push(entry);
+    return {
+      id, link: '/#handover?id=' + id, createdAt,
+      window: entry.window, handler: entry.handler, note: entry.note,
+    };
+  },
 };
 
-export function openLedger(path) {
+export function openLedger(path, options = {}) {
+  const clock = options.clock ?? (() => new Date().toISOString());
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA journal_mode=WAL;
@@ -49,7 +97,7 @@ export function openLedger(path) {
     CREATE TABLE IF NOT EXISTS stagebook (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS receipts (operation TEXT PRIMARY KEY, payload TEXT NOT NULL, reply TEXT NOT NULL);
   `);
-  const seed = { draft: firstDraft(), editions: [], run: blankStage() };
+  const seed = { draft: firstDraft(), editions: [], run: blankStage(), amendments: [], handovers: [] };
   db.prepare('INSERT OR IGNORE INTO stagebook VALUES (1,?)').run(JSON.stringify(seed));
   const query = db.prepare('SELECT body FROM stagebook WHERE id=1');
   const replace = db.prepare('UPDATE stagebook SET body=? WHERE id=1');
@@ -70,7 +118,7 @@ export function openLedger(path) {
         return { answer: JSON.parse(known.reply), changed: false };
       }
       const state = get();
-      const answer = operations[op](state, payload);
+      const answer = operations[op](state, payload, clock);
       replace.run(JSON.stringify(state));
       remember.run(key, signature, JSON.stringify(answer));
       db.exec('COMMIT');
@@ -79,6 +127,13 @@ export function openLedger(path) {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  function findHandover(state, id) {
+    requireThat(typeof id === 'string' && /^[a-zA-Z0-9-]{8,80}$/.test(id), 'handover', '交班链接无效', 404);
+    const entry = state.handovers.find(row => row.id === id);
+    requireThat(entry, 'handover', '查不到该交班记录', 404);
+    return entry;
   }
 
   return {
@@ -109,7 +164,60 @@ export function openLedger(path) {
     archive() {
       const state = get();
       requireThat(state.run.version, 'stage', '本场演出尚未开场', 404);
-      return archive(state.run, current(state));
+      return archive(state.run, current(state), state.amendments);
+    },
+    window(from, to) {
+      const state = get();
+      return windowReport(state.run, current(state), from, to, state.amendments);
+    },
+    handovers() {
+      return get().handovers.map(({ id, createdAt, window, handler, note, edition, snapshot }) => ({
+        id, link: '/#handover?id=' + id, createdAt, window, handler, note, edition,
+        correctedRows: snapshot.summary.corrected,
+      }));
+    },
+    handover(id) {
+      const state = get();
+      const entry = findHandover(state, id);
+      const edition = editionAt(state.editions, entry.edition);
+      const currentReport = windowReport(state.run, edition, entry.window.from, entry.window.to,
+        state.amendments);
+      return {
+        id: entry.id,
+        createdAt: entry.createdAt,
+        window: entry.window,
+        handler: entry.handler,
+        note: entry.note,
+        edition: entry.edition,
+        seal: entry.seal,
+        snapshot: entry.snapshot,
+        current: {
+          state: currentReport.state,
+          revision: currentReport.revision,
+          generatedAt: currentReport.generatedAt,
+          summary: currentReport.summary,
+          rows: currentReport.rows,
+        },
+        rowChanges: diffRows(entry.snapshot.rows, currentReport.rows),
+        corrections: correctionsSince(entry.snapshot.generatedAt, state.amendments),
+      };
+    },
+    handoverEvidence(id) {
+      const state = get();
+      const entry = findHandover(state, id);
+      const edition = editionAt(state.editions, entry.edition);
+      const trail = applyAmendments(state.run.trail, state.amendments);
+      const revisions = new Set(entry.snapshot.events.map(row => row.revision));
+      return {
+        id: entry.id,
+        edition: entry.edition,
+        seal: entry.seal,
+        window: entry.window,
+        events: entry.snapshot.events,
+        currentEvents: trail.filter(row => revisions.has(row.revision)),
+        corrections: correctionsSince(entry.snapshot.generatedAt, state.amendments),
+        editionTitle: edition.title,
+      };
     },
     close: () => db.close(),
   };

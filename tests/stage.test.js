@@ -99,7 +99,7 @@ test('复盘和 CSV 对照原签版、暂停、跳过与实际换景，保留负
   assert.equal(evidence.seal, edition.seal);
   assert.equal(evidence.last, 176);
   assert.deepEqual(evidence.cards[0], { id: 'S01', title: '纸上行旅', plan: 5, plannedEnd: 95,
-    from: 7, to: 86, skippedAt: null, idle: 17, delay: 2, played: 62 });
+    from: 7, to: 86, skippedAt: null, idle: 17, delay: 2, played: 62, corrected: false });
   assert.equal(evidence.cards[1].skippedAt, 89);
   assert.equal(evidence.cards[1].from, null);
   assert.equal(evidence.cards[1].played, null);

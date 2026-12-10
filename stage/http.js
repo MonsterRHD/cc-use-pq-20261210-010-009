@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { runningSheet } from '../rehearsal/running-sheet.js';
 import { openLedger } from './ledger.js';
 import { csv } from './evidence.js';
+import { windowBounds } from './handovers.js';
 import { Reject, requireThat } from '../rehearsal/rules.js';
 
 const staticTypes = {
@@ -65,6 +66,17 @@ function views(book, request, response, path, params) {
   if (path === '/api/archive') return send(response, book.archive());
   if (path === '/api/archive.csv') return send(response, csv(book.archive()), 200, 'text/csv',
     { 'Content-Disposition': 'attachment; filename="stage-log.csv"' });
+  if (path === '/api/window') {
+    const { from, to } = windowBounds(params);
+    return send(response, book.window(from, to));
+  }
+  if (path === '/api/handovers') return send(response, book.handovers());
+  const handoverRoot = /^\/api\/handover(?:\/([^/]+))?(\/evidence)?\/?$/.exec(path);
+  if (handoverRoot) {
+    const id = handoverRoot[1] ?? '';
+    if (handoverRoot[2]) return send(response, book.handoverEvidence(id));
+    return send(response, book.handover(id));
+  }
   const sheet = /^\/api\/sheet\/(\d{1,5})$/.exec(path);
   if (sheet) return send(response, runningSheet(book.edition(Number(sheet[1])), params.get('desk') ?? 'all'));
   const edition = /^\/api\/edition\/(\d{1,5})$/.exec(path);
@@ -75,7 +87,7 @@ function views(book, request, response, path, params) {
 async function dispatch(book, root, request, response) {
   const { pathname: path, searchParams } = new URL(request.url, 'http://127.0.0.1');
   if (request.method === 'POST') {
-    const op = /^\/api\/write\/(save|remove|sign|operate)$/.exec(path);
+    const op = /^\/api\/write\/(save|remove|sign|operate|amend|handover)$/.exec(path);
     requireThat(op, 'missing', '此入口不存在', 404);
     const raw = await body(request);
     const { answer } = book.write(op[1], request.headers['x-stage-operation'], raw);

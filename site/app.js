@@ -8,6 +8,8 @@ const modules = {
   desk: () => import('./cue-desk.js'),
   draft: () => import('./score-editor.js'),
   archive: () => import('./archive.js'),
+  handovers: () => import('./handovers.js'),
+  handover: () => import('./handover-view.js'),
 };
 let active;
 
@@ -22,7 +24,7 @@ async function show(focus = false) {
   active = new AbortController();
   const { signal } = active;
   const area = locationOf();
-  const nav = [['desk', '场控'], ['draft', '节目校核'], ['archive', '演出复盘']];
+  const nav = [['desk', '场控'], ['draft', '节目校核'], ['archive', '演出复盘'], ['handovers', '时段交班']];
   menu.replaceChildren(el('div', { class: 'wrap' },
     el('strong', {}, '校园联演控场台'), area !== 'screen' && el('nav', { 'aria-label': '工作区' },
       nav.map(([key, name]) => el('a', { href: '#' + key, 'aria-current': key === area ? 'page' : null }, name)),

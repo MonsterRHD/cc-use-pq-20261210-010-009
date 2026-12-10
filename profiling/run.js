@@ -139,14 +139,67 @@ async function scenario(browser, mode) {
       assert.doesNotMatch(file, /旧工位操作/);
       return file;
     });
+
+    await controller.phase('生成时段交班并确认纸面更正', async () => {
+      await navigate(desk, '时段交班');
+      await desk.getByLabel('时段起点（秒）').fill('80');
+      await desk.getByLabel('时段终点（秒）').fill('260');
+      await desk.getByRole('button', { name: '查看此时段' }).click();
+      await desk.getByRole('table', { name: '时段内节目' }).waitFor();
+      await desk.getByLabel('经办人').fill('场控甲');
+      await desk.getByLabel('交班说明').fill('确认本时段现场事实');
+      await desk.getByRole('button', { name: '确认并生成交班链接' }).click();
+      await desk.getByRole('heading', { name: '交班链接已生成' }).waitFor();
+      await navigate(desk, '演出复盘');
+      await desk.getByRole('button', { name: '确认纸面更正' }).waitFor();
+      await desk.getByLabel('原操作版本').selectOption('6');
+      await desk.getByLabel('更正后秒数').fill('84');
+      await desk.getByLabel('确认依据').fill('纸面记录复核');
+      await desk.getByRole('button', { name: '确认纸面更正' }).click();
+      await desk.getByRole('table', { name: '已确认更正' }).waitFor();
+    });
+    const handover = await call(local.origin, 'handovers');
+    assert.equal(handover.code, 200);
+    const handoverId = handover.body[0].id;
+
     const tv = await projector.report();
     const staff = await controller.report();
     assert.deepEqual(tv.errors, []);
     assert.deepEqual(staff.errors, []);
     assert.ok(tv.phases.every(phase => !phase.overflow));
-    return { tv, staff, evidence: csv };
+    return { tv, staff, evidence: csv, handoverId };
   } finally {
     await Promise.all([projector.close(), controller.close()]);
+    await local.close();
+  }
+}
+
+async function handoverScenario(browser, mode, handoverId) {
+  const local = await boot(mode);
+  const mobile = await observe(browser, true);
+  const page = mobile.page;
+  try {
+    await mobile.phase('390 像素冷开交班链接', async () => {
+      await page.goto(local.origin + '/#handover?id=' + handoverId);
+      await page.getByRole('heading', { name: '时段交班' }).waitFor();
+      await page.locator('main[aria-busy=false]').waitFor();
+      await page.getByText('经办人 场控甲 确认的现场事实范围').waitFor();
+      await page.getByRole('table', { name: '交班确认范围（快照）' }).waitFor();
+    }, true);
+    await mobile.phase('展开原据保留时段与快照', async () => {
+      await page.getByRole('button', { name: '展开对应原据' }).click();
+      await page.getByRole('table', { name: '快照原据（与旧链接显示一致）' }).waitFor();
+      assert.match(page.url(), new RegExp('handover\\?id=' + handoverId));
+    });
+    const report = await mobile.report();
+    assert.deepEqual(report.errors, []);
+    assert.ok(report.phases.every(phase => !phase.overflow));
+    const cold = report.phases[0];
+    assert.ok(cold.scripts.transfer <= 16 * 1024, '冷开脚本线路传输须在 16 KiB 内');
+    assert.ok(cold.data.transfer <= 8 * 1024, '首屏业务响应须在 8 KiB 内');
+    return report;
+  } finally {
+    await mobile.close();
     await local.close();
   }
 }
@@ -157,6 +210,7 @@ try {
   const split = await scenario(browser, 'split');
   const single = await scenario(browser, 'single');
   assert.equal(split.evidence, single.evidence);
+  const mobile = await handoverScenario(browser, 'split', split.handoverId);
   const small = split.tv.phases[0];
   const whole = single.tv.phases[0];
   assert.deepEqual(small.scripts.items.map(row => row.path), [manifest.entry]);
@@ -165,10 +219,17 @@ try {
   const plot = manifest.parts.find(part => part.sources.includes('site/plot.js')).url;
   assert.ok(split.staff.phases.slice(0, -1).every(phase => !phase.scripts.items.some(row => row.path === plot)));
   assert.ok(split.staff.phases.at(-1).scripts.items.some(row => row.path === plot));
+  const handoverChunk = manifest.parts.find(part => part.sources.includes('site/handover-view.js'));
+  const cold = mobile.phases[0];
+  assert.ok(cold.scripts.items.some(row => row.path === handoverChunk.url));
+  assert.ok(!cold.scripts.items.some(row => row.path === plot), '交班首屏不得加载时间线绘图');
   console.log(JSON.stringify({
     chromium: browser.version(),
     projectorCold: { split: small.scripts.body, single: whole.scripts.body,
       splitTransfer: small.scripts.transfer, singleTransfer: whole.scripts.transfer },
+    handoverCold: { scriptsTransfer: cold.scripts.transfer, dataTransfer: cold.data.transfer,
+      scriptsBody: cold.scripts.body, dataBody: cold.data.body },
     split: { tv: split.tv, staff: split.staff }, single: { tv: single.tv, staff: single.staff },
+    mobile,
   }, null, 2));
 } finally { await browser.close(); }
